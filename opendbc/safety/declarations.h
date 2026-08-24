@@ -43,6 +43,8 @@
 #define SAFETY_BYD 35U
 #define SAFETY_MG 38U
 #endif
+#define SAFETY_CHRYSLER_SUSW 39U
+#define SAFETY_SUSW_GATEWAY 40U
 
 #define GET_FLAG(value, mask) (((value) & (mask)) == (mask))
 
