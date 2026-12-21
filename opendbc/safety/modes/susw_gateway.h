@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_MODES_SUSW_GATEWAY_H
+#define SAFETY_MODES_SUSW_GATEWAY_H
 
 #include "opendbc/safety/declarations.h"
 
@@ -16,7 +17,7 @@
 //               private fusion link to the comma four) is never a forwarding
 //               source or destination: get_fwd_bus() returns -1 for it.
 //
-//   tx          nothing. current_hooks->tx is nooutput_tx_hook, which returns
+//   tx          nothing. current_hooks->tx is susw_gateway_tx_hook, which returns
 //               false for every message, so safety_tx_hook() blocks the USB host
 //               on every address and every bus -- including the two addresses
 //               listed below, which are here only as relay probes and are never
@@ -24,8 +25,7 @@
 //
 //   rx          no classification, no controls. rx_checks is empty, so
 //               safety_rx_hook() never whitelists a message and never calls
-//               current_hooks->rx -- default_rx_hook is only here to satisfy the
-//               non-NULL hook contract. controls_allowed is cleared by
+//               current_hooks->rx, which is left NULL. controls_allowed is cleared by
 //               set_safety_hooks() and there is no code path in this mode that
 //               can ever set it, so controls are never allowed.
 //
@@ -126,8 +126,16 @@ static safety_config susw_gateway_init(uint16_t param) {
   return ret;
 }
 
+// the relay probes are whitelisted TX entries, so safety_tx_hook() does call this for them
+static bool susw_gateway_tx_hook(const CANPacket_t *msg) {
+  SAFETY_UNUSED(msg);
+  return false;
+}
+
+// no RX checks, so the RX hook is never called
 const safety_hooks susw_gateway_hooks = {
   .init = susw_gateway_init,
-  .rx = default_rx_hook,
-  .tx = nooutput_tx_hook,
+  .tx = susw_gateway_tx_hook,
 };
+
+#endif  // SAFETY_MODES_SUSW_GATEWAY_H

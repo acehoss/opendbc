@@ -42,9 +42,9 @@
 #define SAFETY_PSA 31U
 #define SAFETY_BYD 35U
 #define SAFETY_MG 38U
-#endif
 #define SAFETY_CHRYSLER_SUSW 39U
 #define SAFETY_SUSW_GATEWAY 40U
+#endif
 
 #define GET_FLAG(value, mask) (((value) & (mask)) == (mask))
 
@@ -343,6 +343,16 @@ typedef struct {
   bool volkswagen_resume_button_prev;
   bool volkswagen_brake_pedal_switch;
   bool volkswagen_brake_pressure_detected;
+
+  // chrysler_susw (2023 Jeep Renegade), see modes/chrysler_susw.h
+  uint32_t chrysler_susw_lkas_tx_ts;
+  uint32_t chrysler_susw_hud_tx_ts;
+  uint32_t chrysler_susw_release_frames;
+  int chrysler_susw_lkas_torque_last;
+  bool chrysler_susw_lkas_tx_seen;
+  bool chrysler_susw_hud_tx_seen;
+  bool chrysler_susw_lanesense_disabled;
+  bool chrysler_susw_lanesense_button_prev;
 } SafetyState;
 
 typedef struct {

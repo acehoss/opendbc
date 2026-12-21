@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_MODES_CHRYSLER_SUSW_H
+#define SAFETY_MODES_CHRYSLER_SUSW_H
 
 #include "opendbc/safety/declarations.h"
 
@@ -39,16 +40,16 @@
 // gap in 0x547 is observed on the bench (#1899).
 #define CHRYSLER_SUSW_HUD_TX_TIMEOUT 1000000U
 
-// LKA_HUD_2.LANESENSE_DISABLED as last accepted from openpilot on bus 0 (#1899). Fail closed:
-// openpilot may not steer until its own frame has reported LaneSense on, and only while that
-// stream is live (CHRYSLER_SUSW_HUD_TX_TIMEOUT).
-static bool chrysler_susw_lanesense_disabled = true;
-// LANESENSE_BUTTON (0x384, bus 0), for the rising-edge kill
-static bool chrysler_susw_lanesense_button_prev = false;
-static uint32_t chrysler_susw_lkas_tx_ts = 0U;
-static bool chrysler_susw_lkas_tx_seen = false;
-static uint32_t chrysler_susw_hud_tx_ts = 0U;
-static bool chrysler_susw_hud_tx_seen = false;
+// The mode's state lives in SafetyState (declarations.h), so that each of the two safety copies
+// keeps its own and the copies stay comparable:
+//   chrysler_susw_lanesense_disabled  LKA_HUD_2.LANESENSE_DISABLED as last accepted from openpilot
+//                                     on bus 0 (#1899). Fail closed: set by init, so openpilot may
+//                                     not steer until its own frame has reported LaneSense on, and
+//                                     only while that stream is live (CHRYSLER_SUSW_HUD_TX_TIMEOUT).
+//   chrysler_susw_lanesense_button_prev  LANESENSE_BUTTON (0x384, bus 0), for the rising-edge kill
+//   chrysler_susw_lkas_tx_ts/_seen    openpilot's last accepted LKAS_COMMAND
+//   chrysler_susw_hud_tx_ts/_seen     openpilot's last accepted LKA_HUD_2
+//   chrysler_susw_lkas_torque_last, chrysler_susw_release_frames  the bounded release, below
 
 // Bounded torque release after a disengage. The EPS faults on a torque cliff: every disengage it
 // survived cut <= 205 counts to zero in one frame, both faults (routes 00000133 t=2622.8 and
@@ -60,19 +61,13 @@ static bool chrysler_susw_hud_tx_seen = false;
 // releases at 60 counts per frame, 383 -> 0 in 7 frames.
 #define CHRYSLER_SUSW_RELEASE_MIN_STEP 6
 #define CHRYSLER_SUSW_RELEASE_MAX_FRAMES 10U
-static int chrysler_susw_lkas_torque_last = 0;
-static uint32_t chrysler_susw_release_frames = 0U;
-
-// FCA CRC-8: poly 0x1D, init 0xFF, final xor 0xFF. Same algorithm as chrysler_compute_checksum(),
-// but SUSW needs the covered length to be per-message so the table driven form is used here.
-static uint8_t chrysler_susw_crc8_lut[256];
 
 // Every checked message but CRUISE_BUTTONS puts the checksum in its last byte. CRUISE_BUTTONS
 // has a trailing padding byte, so its checksum sits in byte 2 and covers bytes 0-1.
-static int chrysler_susw_checksum_byte(const CANPacket_t *msg) {
-  int checksum_byte = GET_LEN(msg) - 1U;
+static uint32_t chrysler_susw_checksum_byte(const CANPacket_t *msg) {
+  uint32_t checksum_byte = GET_LEN(msg) - 1U;
   if (msg->addr == 0x2FAU) {
-    checksum_byte = 2;
+    checksum_byte = 2U;
   }
   return checksum_byte;
 }
@@ -81,12 +76,13 @@ static uint32_t chrysler_susw_get_checksum(const CANPacket_t *msg) {
   return (uint32_t)msg->data[chrysler_susw_checksum_byte(msg)];
 }
 
+// FCA CRC-8: poly 0x1D, init 0xFF, final xor 0xFF. Same algorithm as chrysler_compute_checksum(),
+// but the covered length is per message: the checksum covers every byte in front of it.
 static uint32_t chrysler_susw_compute_checksum(const CANPacket_t *msg) {
-  // the checksum covers every byte in front of it
-  const int len = chrysler_susw_checksum_byte(msg);
+  const uint32_t len = chrysler_susw_checksum_byte(msg);
   uint8_t crc = 0xFFU;
-  for (int i = 0; i < len; i++) {
-    crc = chrysler_susw_crc8_lut[crc ^ msg->data[i]];
+  for (uint32_t i = 0U; i < len; i++) {
+    crc = crc8_update(crc, msg->data[i], 0x1DU);
   }
   return (uint32_t)(uint8_t)(crc ^ 0xFFU);
 }
@@ -101,7 +97,7 @@ static uint8_t chrysler_susw_get_counter(const CANPacket_t *msg) {
     counter = (uint8_t)((msg->data[4] >> 3) & 0xFU);
   } else {
     // Signal: EPS_2.COUNTER, ENGINE_1.COUNTER, ACC_STATUS_1.COUNTER
-    int counter_byte = GET_LEN(msg) - 2U;
+    const uint32_t counter_byte = GET_LEN(msg) - 2U;
     counter = (uint8_t)(msg->data[counter_byte] & 0xFU);
   }
   return counter;
@@ -126,7 +122,7 @@ static safety_config chrysler_susw_init(uint16_t param) {
     {0x5F0U, 1, 8, .check_relay = false},
   };
 
-  static RxCheck chrysler_susw_rx_checks[] = {
+  static const RxCheck chrysler_susw_rx_checks[] = {
     {.msg = {{0xFAU,  0, 8, 100U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // ABS_3
     {.msg = {{0x101U, 0, 8, 100U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  // ABS_6
     {.msg = {{0x106U, 0, 7, 100U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},   // EPS_2
@@ -148,15 +144,8 @@ static safety_config chrysler_susw_init(uint16_t param) {
     {.msg = {{0x384U, 0, 8, 10U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
   };
 
-  chrysler_susw_lanesense_disabled = true;
-  chrysler_susw_lanesense_button_prev = false;
-  chrysler_susw_lkas_tx_ts = 0U;
-  chrysler_susw_lkas_tx_seen = false;
-  chrysler_susw_hud_tx_ts = 0U;
-  chrysler_susw_hud_tx_seen = false;
-  chrysler_susw_lkas_torque_last = 0;
-  chrysler_susw_release_frames = 0U;
-  gen_crc_lookup_table_8(0x1DU, chrysler_susw_crc8_lut);
+  // set_safety_hooks() has zeroed the rest of the mode's state; LaneSense starts off (fail closed)
+  safety.chrysler_susw_lanesense_disabled = true;
 
   return BUILD_SAFETY_CFG(chrysler_susw_rx_checks, CHRYSLER_SUSW_TX_MSGS);
 }
@@ -166,7 +155,7 @@ static safety_config chrysler_susw_init(uint16_t param) {
 static bool chrysler_susw_op_stream_live(bool seen, uint32_t last_ts, uint32_t timeout) {
   bool live = false;
   if (seen) {
-    const uint32_t ts_elapsed = safety_get_ts_elapsed(microsecond_timer_get(), last_ts);
+    const uint32_t ts_elapsed = safety_get_ts_elapsed(safety_ts, last_ts);
     live = ts_elapsed < timeout;
   }
   return live;
@@ -177,20 +166,19 @@ static void chrysler_susw_rx_hook(const CANPacket_t *msg) {
     if (msg->addr == 0x106U) {
       // Signal: EPS_2.DRIVER_TORQUE, all of byte 2 and the top 3 bits of byte 3.
       // Same sign convention as LKAS_COMMAND.STEERING_TORQUE, positive is left.
-      int torque_driver_new = ((msg->data[2]) << 3) | (msg->data[3] >> 5);
-      torque_driver_new -= 1024;
-      update_sample(&torque_driver, torque_driver_new);
+      const int torque_driver_new = from_offset((GET_BYTES_BE(msg, 2, 2) >> 5) & 0x7FFU, 1024);
+      update_sample(&safety.torque_driver, torque_driver_new);
     }
 
     if (msg->addr == 0x101U) {
       // Signal: ABS_6.VEHICLE_SPEED, 12 bits: bit 0 of byte 0 (MSB, set above 34.8 m/s), all of
       // byte 1 and the top 3 bits of byte 2
-      vehicle_moving = ((msg->data[0] & 0x01U) != 0U) || (msg->data[1] != 0U) || ((msg->data[2] >> 5) != 0U);
+      safety.vehicle_moving = ((msg->data[0] & 0x01U) != 0U) || (msg->data[1] != 0U) || ((msg->data[2] >> 5) != 0U);
     }
 
     if (msg->addr == 0xFAU) {
       // Signal: ABS_3.BRAKE_PEDAL_SWITCH
-      brake_pressed = GET_BIT(msg, 3U);
+      safety.brake_pressed = GET_BIT(msg, 3U);
     }
 
     if (msg->addr == 0x1F0U) {
@@ -199,7 +187,7 @@ static void chrysler_susw_rx_hook(const CANPacket_t *msg) {
       // settled ACC-engaged driving. ENGINE_1.THROTTLE_VIRTUAL (0xFC) is the PCM's resolved
       // demand, driver or ACC, and is nonzero on 97.5 % of ACC-engaged frames, so it must not
       // be used here.
-      gas_pressed = ((msg->data[0] & 0x0FU) != 0U) || ((msg->data[1] & 0xE0U) != 0U);
+      safety.gas_pressed = ((msg->data[0] & 0x0FU) != 0U) || ((msg->data[1] & 0xE0U) != 0U);
     }
 
     if (msg->addr == 0x384U) {
@@ -208,10 +196,10 @@ static void chrysler_susw_rx_hook(const CANPacket_t *msg) {
       // to report its toggle off. openpilot flips its toggle on the same edge, so a press while
       // engaged is off on both sides; a press while disallowed changes nothing here.
       const bool button = GET_BIT(msg, 30U);
-      if (button && !chrysler_susw_lanesense_button_prev) {
-        controls_allowed = false;
+      if (button && !safety.chrysler_susw_lanesense_button_prev) {
+        exit_controls();
       }
-      chrysler_susw_lanesense_button_prev = button;
+      safety.chrysler_susw_lanesense_button_prev = button;
     }
   }
 
@@ -225,8 +213,8 @@ static void chrysler_susw_rx_hook(const CANPacket_t *msg) {
     // and LaneSense coming back re-engages only on a fresh 0 -> 1 of the conjunction. That is also
     // why a button kill sticks: the conjunction stays high, so there is no new rising edge until
     // openpilot has reported LaneSense off and then on again.
-    const bool lanesense_on = !chrysler_susw_lanesense_disabled &&
-                              chrysler_susw_op_stream_live(chrysler_susw_hud_tx_seen, chrysler_susw_hud_tx_ts,
+    const bool lanesense_on = !safety.chrysler_susw_lanesense_disabled &&
+                              chrysler_susw_op_stream_live(safety.chrysler_susw_hud_tx_seen, safety.chrysler_susw_hud_tx_ts,
                                                            CHRYSLER_SUSW_HUD_TX_TIMEOUT);
     pcm_cruise_check(cruise_engaged && lanesense_on);
   }
@@ -238,14 +226,14 @@ static bool chrysler_susw_fwd_hook(int bus_num, int addr) {
   if ((bus_num == 2) && (addr == 0x1F6)) {
     // openpilot owns LKAS_COMMAND while its accepted stream is live. A refused command cannot
     // refresh ownership; stock returns after the last accepted frame reaches the timeout.
-    block_msg = chrysler_susw_op_stream_live(chrysler_susw_lkas_tx_seen, chrysler_susw_lkas_tx_ts,
+    block_msg = chrysler_susw_op_stream_live(safety.chrysler_susw_lkas_tx_seen, safety.chrysler_susw_lkas_tx_ts,
                                              CHRYSLER_SUSW_LKAS_TX_TIMEOUT);
   }
 
   if ((bus_num == 2) && (addr == 0x547)) {
     // and LKA_HUD_2 at the cluster, the same way: the camera's frame is back as soon as
     // openpilot's has been missing for the timeout
-    block_msg = chrysler_susw_op_stream_live(chrysler_susw_hud_tx_seen, chrysler_susw_hud_tx_ts,
+    block_msg = chrysler_susw_op_stream_live(safety.chrysler_susw_hud_tx_seen, safety.chrysler_susw_hud_tx_ts,
                                              CHRYSLER_SUSW_HUD_TX_TIMEOUT);
   }
 
@@ -288,38 +276,37 @@ static bool chrysler_susw_tx_hook(const CANPacket_t *msg) {
 
   if (msg->addr == 0x1F6U) {
     // Signal: LKAS_COMMAND.STEERING_TORQUE
-    int desired_torque = ((msg->data[0]) << 3) | (msg->data[1] >> 5);
-    desired_torque -= 1024;
+    const int desired_torque = from_offset((GET_BYTES_BE(msg, 0, 2) >> 5) & 0x7FFU, 1024);
 
     // Signal: LKAS_COMMAND.LKAS_CONTROL_BIT
     const bool steer_req = GET_BIT(msg, 12U);
 
     // bounded release after a disengage, see CHRYSLER_SUSW_RELEASE_MIN_STEP
     bool release = false;
-    if (!controls_allowed && (desired_torque != 0)) {
-      const int last = chrysler_susw_lkas_torque_last;
-      const int last_abs = (last < 0) ? -last : last;
-      const int desired_abs = (desired_torque < 0) ? -desired_torque : desired_torque;
-      const bool same_sign = ((last > 0) && (desired_torque > 0)) || ((last < 0) && (desired_torque < 0));
-      release = same_sign && steer_req && (desired_abs <= (last_abs - CHRYSLER_SUSW_RELEASE_MIN_STEP)) &&
-                (chrysler_susw_release_frames < CHRYSLER_SUSW_RELEASE_MAX_FRAMES);
+    if (!safety.controls_allowed && (desired_torque != 0)) {
+      // same sign as the last accepted command and at least the step smaller in magnitude, which for a
+      // non-zero command is 0 < desired <= last - step, or last + step <= desired < 0
+      const int last = safety.chrysler_susw_lkas_torque_last;
+      const bool decays = (desired_torque > 0) ? (desired_torque <= (last - CHRYSLER_SUSW_RELEASE_MIN_STEP)) :
+                                                 (desired_torque >= (last + CHRYSLER_SUSW_RELEASE_MIN_STEP));
+      release = decays && steer_req && (safety.chrysler_susw_release_frames < CHRYSLER_SUSW_RELEASE_MAX_FRAMES);
     }
 
     if (release) {
-      chrysler_susw_release_frames += 1U;
+      safety.chrysler_susw_release_frames += 1U;
     } else {
       if (steer_torque_cmd_checks(desired_torque, steer_req, CHRYSLER_SUSW_STEERING_LIMITS)) {
         tx = false;
       }
     }
 
-    if (controls_allowed) {
-      chrysler_susw_release_frames = 0U;
+    if (safety.controls_allowed) {
+      safety.chrysler_susw_release_frames = 0U;
     }
     if (tx) {
-      chrysler_susw_lkas_torque_last = desired_torque;
-      chrysler_susw_lkas_tx_ts = microsecond_timer_get();
-      chrysler_susw_lkas_tx_seen = true;
+      safety.chrysler_susw_lkas_torque_last = desired_torque;
+      safety.chrysler_susw_lkas_tx_ts = safety_ts;
+      safety.chrysler_susw_lkas_tx_seen = true;
     }
   }
 
@@ -328,9 +315,9 @@ static bool chrysler_susw_tx_hook(const CANPacket_t *msg) {
     // openpilot's ownership of it at the cluster, and its LANESENSE_DISABLED (byte 3 bit 6) is the
     // LaneSense half of G3. Accepting it whatever it says cannot grant anything by itself:
     // engagement still needs a fresh rising edge of ACC_ENGAGED && LaneSense on.
-    chrysler_susw_lanesense_disabled = GET_BIT(msg, 30U);
-    chrysler_susw_hud_tx_ts = microsecond_timer_get();
-    chrysler_susw_hud_tx_seen = true;
+    safety.chrysler_susw_lanesense_disabled = GET_BIT(msg, 30U);
+    safety.chrysler_susw_hud_tx_ts = safety_ts;
+    safety.chrysler_susw_hud_tx_seen = true;
   }
 
   return tx;
@@ -345,3 +332,5 @@ const safety_hooks chrysler_susw_hooks = {
   .get_checksum = chrysler_susw_get_checksum,
   .compute_checksum = chrysler_susw_compute_checksum,
 };
+
+#endif  // SAFETY_MODES_CHRYSLER_SUSW_H

@@ -279,6 +279,11 @@ class TestChryslerSuswSafety(common.CarSafetyTest, common.DriverTorqueSteeringSa
       with self.subTest(torque=torque):
         self._release_from(383)
         self.assertEqual(accepted, self._tx(self._torque_cmd_msg(torque)))
+    # and the same boundaries mirrored, releasing from the negative cap
+    for torque, accepted in cases:
+      with self.subTest(torque=-torque):
+        self._release_from(-383)
+        self.assertEqual(accepted, self._tx(self._torque_cmd_msg(-torque)))
     # each accepted step has to shrink again from the new value; hovering is refused
     self._release_from(383)
     self.assertTrue(self._tx(self._torque_cmd_msg(300)))
@@ -555,7 +560,8 @@ class TestChryslerSuswSafety(common.CarSafetyTest, common.DriverTorqueSteeringSa
 
         self.safety.set_controls_allowed(True)
         fix = flip_byte(0 if checksum_byte is None else checksum_byte)
-        bad = self.packer.make_can_msg_safety(name, bus, values, fix_checksum=fix)
+        bad_addr, bad_dat, bad_bus = fix(self.packer.make_can_msg(name, bus, values))
+        bad = libsafety_py.make_CANPacket(bad_addr, bad_bus, bad_dat)
         if checksum_byte is None:
           # ACCEL_PEDAL_DRIVER, LKA_HUD_2 and LANESENSE_BUTTON carry neither a checksum nor a counter, they are
           # rate-only checks: a garbage frame is still accepted and engagement survives it
