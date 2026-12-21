@@ -180,7 +180,7 @@ STEER_THRESHOLD = 120
 # steerSaturated alert, so a threshold this low both weakens tracking and hides the warning.
 # 160 was the first step. On the 2026-10-24..26 Chicago drives (#1879) the driver rested hands on the
 # wheel for 40 min of route 00000284: |DRIVER_TORQUE| p50 78, p90 154, p99 220 there, 8.3 % of frames
-# read as pressed and the flag flickered 1932 times an hour (steerOverride greys the path, freezes
+# read as pressed and the flag flickered 1932 times an hour (steerOverride grays the path, freezes
 # the lateral integrator, aborts a stiction pulse). The 43 deliberate steering inputs across seven
 # routes (held >= 1 s, wheel moved >= 2 deg) peaked at 247-371, median ~310, none under 220. So:
 # pressed sets after SUSW_STEER_PRESSED_FRAMES consecutive frames above SUSW_STEER_THRESHOLD, or

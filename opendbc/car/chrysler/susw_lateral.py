@@ -29,7 +29,7 @@ MIN_SPEED = 1.0  # m/s; below this the v^2 division is meaningless and lat contr
 _COUNTS = np.array([0, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, STEER_MAX_COUNTS], dtype=float)
 _CURV_PER_KM = np.array([0.0, 0.03, 0.06, 0.12, 0.18, 0.28, 0.42, 0.57, 0.69, 0.83, 1.10, 1.35, 1.85, 2.05, 2.20, 2.40])
 
-TORQUE_TABLE = _COUNTS / STEER_MAX_COUNTS  # normalised [0, 1], what the controller outputs
+TORQUE_TABLE = _COUNTS / STEER_MAX_COUNTS  # normalized [0, 1], what the controller outputs
 CURVATURE_TABLE = _CURV_PER_KM * 1e-3     # 1/m
 
 

@@ -1,4 +1,5 @@
 import unittest
+from typing import Any, cast
 
 from opendbc.can import CANDefine, CANPacker, CANParser
 from opendbc.car import Bus, DT_CTRL, structs
@@ -8,6 +9,7 @@ from opendbc.car.structs import CarParams
 from opendbc.car.fingerprints import _FINGERPRINTS as ALL_FINGERPRINTS
 from opendbc.car.chrysler.chryslercan import create_comma_heartbeat, create_lkas_command
 from opendbc.car.chrysler.fingerprints import FINGERPRINTS
+from opendbc.car.chrysler.carstate import CarState
 from opendbc.car.chrysler.interface import CarInterface
 from opendbc.car.chrysler.values import ChryslerFlags
 from opendbc.car.chrysler.values import CAR, CarControllerParams
@@ -209,6 +211,11 @@ ACC_ENGAGE_PAIRS = (
 
 
 class SuswTestBase(unittest.TestCase):
+  @property
+  def CS(self) -> CarState:
+    # the interface holds it as CarStateBase; the SUSW fields live on chrysler's CarState
+    return cast(CarState, self.CI.CS)
+
   def setUp(self):
     self.CP = CarInterface.get_non_essential_params(CAR.JEEP_RENEGADE)
     self.CI = CarInterface(self.CP)
@@ -216,8 +223,8 @@ class SuswTestBase(unittest.TestCase):
     # openpilot's LaneSense toggle (#1899) on and already on the bus, which is how card leaves it on a
     # normal boot (Param SuswLaneSenseOn = True) once CarController has sent its first LKA_HUD_2. The
     # toggle's own tests start from None, the first boot after #1899.
-    self.CI.CS.susw_lanesense_on = True
-    self.CI.CS.susw_lanesense_sent = True
+    self.CS.susw_lanesense_on = True
+    self.CS.susw_lanesense_sent = True
 
   def update(self, pt: dict | None = None, adas: dict | None = None, cam: dict | None = None,
              nanos: int | None = None) -> structs.CarState:
@@ -418,7 +425,7 @@ class TestSuswCarState(SuswTestBase):
     CC.enabled = True
     CC.latActive = True
     CC.actuators.torque = 1.0
-    self.CI.CS.out = CS
+    self.CS.out = CS
     _, can_sends = self.CI.apply(CC.as_reader(), self.nanos)
     torque = [(dat[0] << 3 | dat[1] >> 5) - 1024 for addr, dat, _ in can_sends if addr == 0x1f6]
     self.assertEqual(torque, [0])
@@ -461,8 +468,8 @@ class TestSuswCarState(SuswTestBase):
     for toggle, sent, hud, enabled in cases:
       with self.subTest(toggle=toggle, sent=sent, hud=hud):
         self.setUp()
-        self.CI.CS.susw_lanesense_on = toggle
-        self.CI.CS.susw_lanesense_sent = sent
+        self.CS.susw_lanesense_on = toggle
+        self.CS.susw_lanesense_sent = sent
         CS = self.update(DRIVING, engaged, {"LKA_HUD_2": hud} if hud else None)
         self.assertEqual(CS.cruiseState.enabled, enabled)
         self.assertEqual(CS.laneSenseOn, bool(toggle))
@@ -651,8 +658,8 @@ class TestSuswCarState(SuswTestBase):
   def test_button_counter(self):
     # the counter is used to continue the stock button sequence, it is not read from the camera bus
     self.update(DRIVING, {"ACC_HUD": HUD_READY, "ACC_STATUS_1": ACC_OFF, "CRUISE_BUTTONS": BTN_RESUME})
-    self.assertEqual(self.CI.CS.button_counter, 0xc)
-    self.assertEqual(self.CI.CS.lkas_car_model, -1)  # SUSW never sends a HUD message
+    self.assertEqual(self.CS.button_counter, 0xc)
+    self.assertEqual(self.CS.lkas_car_model, -1)  # SUSW never sends a HUD message
 
 
 class TestSuswLkasCommand(unittest.TestCase):
@@ -717,7 +724,7 @@ class TestSuswCarController(SuswTestBase):
 
     sent = []
     for _ in range(frames):
-      self.CI.CS.out.vEgo = v_ego
+      self.CS.out.vEgo = v_ego
       _, can_sends = self.CI.apply(CC, self.nanos)
       self.nanos += int(DT_CTRL * 1e9)
       sent.append(can_sends)
@@ -779,7 +786,7 @@ class TestSuswCarController(SuswTestBase):
       with self.subTest(elapsed_nanos=elapsed_nanos):
         self.setUp()
         self.update(DRIVING | {"LKAS_COMMAND": STOCK_LKAS_C14}, nanos=forwarded_nanos)
-        self.CI.CS.out.vEgo = 20.
+        self.CS.out.vEgo = 20.
         CC = structs.CarControl()
         _, can_sends = self.CI.apply(CC.as_reader(), forwarded_nanos + elapsed_nanos)
         self.assertEqual(self._lkas([can_sends])[0][2] & 0xf, expected)
@@ -787,7 +794,7 @@ class TestSuswCarController(SuswTestBase):
     # Once openpilot is running, the retained forwarded timestamp is stale and cannot resync it.
     self.setUp()
     self.update(DRIVING | {"LKAS_COMMAND": STOCK_LKAS_C14}, nanos=forwarded_nanos)
-    self.CI.CS.out.vEgo = 20.
+    self.CS.out.vEgo = 20.
     CC = structs.CarControl().as_reader()
     counters = []
     for now_nanos in (forwarded_nanos, forwarded_nanos + 10_000_000, forwarded_nanos + 20_000_000):
@@ -823,7 +830,7 @@ class TestSuswCarController(SuswTestBase):
     # latActive reflects the disengage (route 00000133 t=2622.8), so the release starts from the
     # disengage conditions in the current frame while latActive is still true. And it is a release,
     # not a cut: the EPS faults on a torque cliff (route 00000149 t=1331.9, -279 -> 0 in one frame).
-    cases = (
+    cases: tuple[tuple[dict[str, Any], str], ...] = (
       ({"pt": {"ABS_3": BRAKE_PRESSED}}, "brake pressed"),
       ({"adas": {"ACC_STATUS_1": ACC_OFF}}, "ACC dropped"),
       ({"pt": {"LANESENSE_BUTTON": LANESENSE_BUTTON_PRESSED}}, "LaneSense button"),
@@ -942,8 +949,8 @@ class TestSuswLaneSenseToggle(SuswTestBase):
   def test_on_counts_for_g3_once_sent(self):
     # a press that turns LaneSense on is not G3 until CarController has put it in LKA_HUD_2, because
     # that frame is what the panda's G3 reads; the controller sends it in the same step
-    self.CI.CS.susw_lanesense_on = False
-    self.CI.CS.susw_lanesense_sent = False
+    self.CS.susw_lanesense_on = False
+    self.CS.susw_lanesense_sent = False
     self.assertFalse(self._button(False).cruiseState.enabled)
     CS = self._button(True)
     self.assertTrue(CS.laneSenseOn)
@@ -952,7 +959,7 @@ class TestSuswLaneSenseToggle(SuswTestBase):
     _, can_sends = self.CI.apply(CC.as_reader(), self.nanos)
     hud = [dat for addr, dat, bus in can_sends if addr == 0x547]
     self.assertEqual([dat.hex() for dat in hud], [CAM_HUD_FRAMES["grey"]])
-    self.assertTrue(self.CI.CS.susw_lanesense_sent)
+    self.assertTrue(self.CS.susw_lanesense_sent)
     self.assertTrue(self._button(False).cruiseState.enabled)
 
   def test_first_button_frame_only_primes(self):
@@ -970,7 +977,7 @@ class TestSuswLaneSenseToggle(SuswTestBase):
     for toggle, cam in ((True, LANESENSE_OFF), (False, LANESENSE_ON_GREEN)):
       with self.subTest(toggle=toggle):
         self.setUp()
-        self.CI.CS.susw_lanesense_on = toggle
+        self.CS.susw_lanesense_on = toggle
         for _ in range(100):
           self.assertEqual(self._button(False, {"LKA_HUD_2": cam}).laneSenseOn, toggle)
 
@@ -980,16 +987,16 @@ class TestSuswLaneSenseToggle(SuswTestBase):
     for cam, seeded in ((LANESENSE_ON_GREY, True), (LANESENSE_ON_GREEN, True), (LANESENSE_OFF, False)):
       with self.subTest(cam=cam):
         self.setUp()
-        self.CI.CS.susw_lanesense_on = None
-        self.CI.CS.susw_lanesense_sent = False
+        self.CS.susw_lanesense_on = None
+        self.CS.susw_lanesense_sent = False
         self.assertFalse(self._button(False).laneSenseOn)
-        self.assertIsNone(self.CI.CS.susw_lanesense_on)
+        self.assertIsNone(self.CS.susw_lanesense_on)
         self.assertFalse(self._button(True).laneSenseOn)
-        self.assertIsNone(self.CI.CS.susw_lanesense_on)
+        self.assertIsNone(self.CS.susw_lanesense_on)
         self._button(False)
         CS = self._button(False, {"LKA_HUD_2": cam})
         self.assertEqual(CS.laneSenseOn, seeded)
-        self.assertEqual(self.CI.CS.susw_lanesense_on, seeded)
+        self.assertEqual(self.CS.susw_lanesense_on, seeded)
         # from then on it is openpilot's: the camera flipping does not move it, a press does
         other = LANESENSE_OFF if seeded else LANESENSE_ON_GREEN
         self.assertEqual(self._button(False, {"LKA_HUD_2": other}).laneSenseOn, seeded)
@@ -1035,10 +1042,10 @@ class TestSuswLkaHud(SuswTestBase):
     for toggle, kwargs, frame in cases:
       with self.subTest(toggle=toggle, **kwargs):
         self.setUp()
-        self.CI.CS.susw_lanesense_on = toggle
+        self.CS.susw_lanesense_on = toggle
         sent = self._apply(**kwargs)
         self.assertEqual([(dat.hex(), bus) for dat, bus in sent], [(CAM_HUD_FRAMES[frame], 0)])
-        self.assertEqual(self.CI.CS.susw_lanesense_sent, toggle)
+        self.assertEqual(self.CS.susw_lanesense_sent, toggle)
 
   def test_warnings_always_clear(self):
     # no hands-off nag, no departure chime: LKA_WARNING_BITS and WARN_BYTE0/1 zero, WARN_BYTE5 64
@@ -1047,7 +1054,7 @@ class TestSuswLkaHud(SuswTestBase):
       for lat_active in (True, False):
         for ldw in ((False, False), (True, False), (False, True)):
           self.setUp()
-          self.CI.CS.susw_lanesense_on = toggle
+          self.CS.susw_lanesense_on = toggle
           (dat, bus), = self._apply(lat_active, *ldw)
           cp.update([(0, [(0x547, dat, bus)])])
           vl = cp.vl["LKA_HUD_2"]
@@ -1060,22 +1067,22 @@ class TestSuswLkaHud(SuswTestBase):
     # a change goes out on the frame it happens, and the 4 Hz cadence restarts from there
     for _ in range(10):
       self._apply()
-    self.CI.CS.susw_lanesense_on = False
+    self.CS.susw_lanesense_on = False
     sent = [self._apply() for _ in range(60)]
     self.assertEqual([i for i, x in enumerate(sent) if x], [0, 25, 50])
     self.assertEqual(sent[0][0][0].hex(), CAM_HUD_FRAMES["off"])
     # icon changes (lateral, LDW) wait for the next 4 Hz frame, like the camera's own
-    self.CI.CS.susw_lanesense_on = True
+    self.CS.susw_lanesense_on = True
     self._apply()
     self.assertEqual(self._apply(lat_active=True), [])
 
   def test_nothing_until_the_toggle_is_known(self):
     # first boot, before the camera's first frame: the camera keeps the cluster
-    self.CI.CS.susw_lanesense_on = None
-    self.CI.CS.susw_lanesense_sent = False
+    self.CS.susw_lanesense_on = None
+    self.CS.susw_lanesense_sent = False
     self.assertFalse(any(self._apply() for _ in range(100)))
-    self.assertFalse(self.CI.CS.susw_lanesense_sent)
-    self.CI.CS.susw_lanesense_on = True
+    self.assertFalse(self.CS.susw_lanesense_sent)
+    self.CS.susw_lanesense_on = True
     self.assertEqual(self._apply()[0][0].hex(), CAM_HUD_FRAMES["grey"])
 
   def test_accepted_by_the_panda_and_blocks_the_camera(self):
@@ -1086,7 +1093,7 @@ class TestSuswLkaHud(SuswTestBase):
     safety.set_timer(0)
     self.assertEqual(safety.safety_fwd_hook(2, 0x547), 0)
     for toggle in (True, False):
-      self.CI.CS.susw_lanesense_on = toggle
+      self.CS.susw_lanesense_on = toggle
       (dat, bus), = self._apply()
       self.assertTrue(safety.safety_tx_hook(make_msg(bus, 0x547, len(dat), dat)))
     self.assertEqual(safety.safety_fwd_hook(2, 0x547), -1)
@@ -1111,7 +1118,7 @@ class TestSuswHandover(SuswTestBase):
     self.lanesense_sent_prev = True
     # openpilot has been running: the button edge detector is primed (released), so a first-step press
     # counts, and its LaneSense-on LKA_HUD_2 is already on the bus for the panda's G3
-    self.CI.CS.susw_lanesense_button_prev = False
+    self.CS.susw_lanesense_button_prev = False
     self.safety.set_timer(0)
     self.assertTrue(self.safety.safety_tx_hook(make_msg(0, 0x547, 8, bytes.fromhex(CAM_HUD_FRAMES["grey"]))))
 
@@ -1189,7 +1196,7 @@ class TestSuswHandover(SuswTestBase):
           self.accepted_op_torques.append((dat[0] << 3 | dat[1] >> 5) - 1024)
 
     self.assertEqual(accepted_op, int(expect_accepted))
-    self.lanesense_sent_prev = self.CI.CS.susw_lanesense_sent
+    self.lanesense_sent_prev = self.CS.susw_lanesense_sent
     stock_forwarded = self.safety.safety_fwd_hook(2, 0x1f6) == 0
     # openpilot's LKA_HUD_2 is on the bus every step here, so the camera's never reaches the cluster
     self.assertEqual(self.safety.safety_fwd_hook(2, 0x547), -1)
@@ -1655,7 +1662,7 @@ class TestSuswFingerprint(unittest.TestCase):
   def _fingerprint(finger: dict[int, int], bus: int) -> str | None:
     can = [CanData(address=addr, dat=b"\x00" * dlc, src=bus) for addr, dlc in finger.items()]
     packets = iter([can])
-    return can_fingerprint(lambda **kwargs: [next(packets, [])])[0]
+    return can_fingerprint(lambda wait_for_one=False: [next(packets, [])])[0]
 
   def test_both_dicts_identify_the_platform(self):
     self.assertEqual(self._fingerprint(self.BUS_0, 0), CAR.JEEP_RENEGADE)
